@@ -3,11 +3,19 @@
 const unit = x => Math.max(0, Math.min(1, x));
 const approach = (x, target, dt, tau) => x + (target - x) * (1 - Math.exp(-dt / tau));
 
+// v3 离鳍的名称和附着体段，从背侧第一枚到腹侧最后一枚。
+export const FINLETS = [
+  ['fu', [8, 9, 9, 10, 10, 10, 11, 11, 11]],
+  ['fd', [9, 9, 10, 10, 11, 11, 11, 11]],
+].flatMap(([prefix, list]) => list.map((k, i) => ({ name: prefix + (i + 1), k, u: i / (list.length - 1) })));
+
 export class FinControl {
   constructor() {
     this.left = this.right = this.pelvic = this.dorsal = this.median = 0;
     this.tendonL = this.tendonR = this.fan = this.cup = 0;
     this.flow = new Float64Array(12);
+    this.finlets = FINLETS.map(() => ({ left: 0, right: 0, angle: 0 }));
+    this.finletArea = new Float64Array(12);
   }
 
   step(dt, speed, drive, turn, act, tailAngle) {
@@ -29,6 +37,18 @@ export class FinControl {
     const load = this.tendonL + this.tendonR;
     this.fan = approach(this.fan, unit(0.23 + 0.48 * load + 0.26 * bend), dt, 0.07);
     this.cup = approach(this.cup, 0.13 * Math.tanh(2.5 * tailAngle), dt, 0.035);
+
+    // 以所在体段两侧肌节的兴奋和转向信号近似离鳍基部肌群的招募。
+    // 每枚有独立的响应时间，还会受上一步的局部水流影响。
+    this.finletArea.fill(0);
+    for (let i = 0; i < FINLETS.length; i++) {
+      const { k, u } = FINLETS[i], pair = this.finlets[i], j = 2 * (k - 1);
+      const tau = 0.028 + 0.027 * u;
+      pair.left = approach(pair.left, 0.7 * act[j] + 0.2 * Math.max(0, turn), dt, tau);
+      pair.right = approach(pair.right, 0.7 * act[j + 1] + 0.2 * Math.max(0, -turn), dt, tau);
+      pair.angle = 0.24 * (pair.right - pair.left) + (0.6 + 0.4 * u) * this.flow[k];
+      this.finletArea[k] += (0.00036 - 0.00018 * u) * Math.cos(pair.angle);
+    }
   }
 
   torque(joint) {
@@ -48,7 +68,7 @@ export class FinControl {
   sideArea(k) {
     if (k === 1) return 0.002 * this.pelvic;
     if (k >= 2 && k <= 4) return 0.002 * this.dorsal;
-    if (k >= 6 && k <= 8) return 0.003 * this.median;
-    return 0;
+    if (k >= 6 && k <= 8) return 0.003 * this.median + this.finletArea[k];
+    return this.finletArea[k];
   }
 }

@@ -41,6 +41,7 @@ function mjWater() {
     const px = xp[3 * b] - s * tx, py = xp[3 * b + 1] - s * ty, w = cv[6 * b + 2];
     const vx = cv[6 * b + 3] - w * (py - sc[4]), vy = cv[6 * b + 4] + w * (px - sc[3]);
     const vt = vx * tx + vy * ty, vn = vx * nx + vy * ny;
+    mjFins?.senseFlow(k, vt, vn, dt);
     const [fn, , ft, yaw] = waterForce(fish.p, k, fish.h[k], fish.w[k], fish.len[k], vt, vn, mjFins);
     const fx = ft * tx + fn * nx, fy = ft * ty + fn * ny;
     out[6 * b] = fx; out[6 * b + 1] = fy; out[6 * b + 5] = (px - xi[3 * b]) * fy - (py - xi[3 * b + 1]) * fx + yaw;

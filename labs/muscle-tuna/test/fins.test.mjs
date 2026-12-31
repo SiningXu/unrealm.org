@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MuscleFish, TUNED, waterForce } from '../creature.js';
 import { bindBones } from '../bind.js';
-import { FinControl } from '../fins.js';
+import { FINLETS, FinControl } from '../fins.js';
 import { loadRig, requiresModel } from './rig.mjs';
 
 test('paired fins and tendons mirror each other and change the hydrodynamic forces', () => {
@@ -23,6 +23,23 @@ test('paired fins and tendons mirror each other and change the hydrodynamic forc
   assert.ok(flow(1, left)[3] > 0);
   assert.equal(flow(1, left)[3], -flow(1, right)[3]);
   for (const k of [1, 3, 7, 13]) assert.notEqual(flow(k, left)[0], flow(k, null)[0]);
+});
+
+test('each finlet combines local muscle feedback with the local flow', () => {
+  const s = new FinControl(), act = new Float64Array(22);
+  act[20] = 0.9;
+  s.step(0.002, 2, 1, 0, act, 0);
+  assert.equal(s.finlets.length, 17);
+  assert.equal(new Set(s.finlets).size, 17);
+  for (const [i, { k }] of FINLETS.entries()) {
+    const { angle } = s.finlets[i];
+    if (k === 11) assert.ok(angle < 0);
+    else assert.equal(angle, 0);
+  }
+  s.senseFlow(8, 1, 1, 0.1);
+  s.step(0.002, 2, 1, 0, act, 0);
+  assert.ok(s.finlets[0].angle > 0 && s.finlets[1].angle === 0);
+  assert.ok(s.sideArea(11) > 0);
 });
 
 test('fin feedback changes the trajectory, and can be toggled without teleporting', () => {
@@ -60,6 +77,7 @@ test('v3 fin joints respond, return to rest and never accumulate rotations', req
     apply(fish);
     for (const o of fins) if (delta(o) > 1e-4) moved.add(o.name);
     const angles = tail.map(delta);
+    assert.ok(Math.abs(angles[1] - Math.abs(fish.th[13] - fish.th[12])) < 1e-6);
     spread = Math.max(spread, Math.max(...angles) - Math.min(...angles));
   }
   assert.equal(moved.size, fins.length);
@@ -68,6 +86,12 @@ test('v3 fin joints respond, return to rest and never accumulate rotations', req
   const pose = fins.map(o => o.quaternion.toArray());
   apply(fish);
   assert.deepEqual(fins.map(o => o.quaternion.toArray()), pose);
+  // Check the yaw component in model coordinates at the physical stop, without fan spread.
+  fish.th[13] = fish.th[12] + fish.joints[12].max;
+  fish.fins.fan = 0.5;
+  fish.fins.cup = -0.12;
+  apply(fish);
+  for (const o of tail) assert.ok(delta(o) <= fish.joints[12].max + 1e-6);
   fish.setFinControl(false);
   apply(fish);
   for (const o of fins) assert.ok(delta(o) < 1e-6, o.name);

@@ -1,6 +1,7 @@
 // 将示意鳍条、鳍基肌群和尾腱的端点固定在原 GLB 骨头上。
 // 坐标来自 v3 的静止姿态，长度单位为米。这里的颜色只显示模型的控制量。
 import * as THREE from 'three';
+import { FINLETS } from './fins.js';
 
 export function buildFinAnatomy(root) {
   root.updateMatrixWorld(true);
@@ -19,7 +20,8 @@ export function buildFinAnatomy(root) {
     const name = 'dor' + (i + 1), base = pin(name), p = base.bone.getWorldPosition(new THREE.Vector3());
     const length = height - p.y;
     const anchor = pin(base.bone.parent.name, [p.x + 0.015, p.y * 0.72, 0]);
-    ray(anchor, base, 0.003);
+    const support = pin(base.bone.parent.name, [p.x - 0.062 + 0.003 * i, 0.044 + 0.006 * i, 0]);
+    ray(base, support, 0.0046);
     ray(base, pin(name, [p.x - length * (0.62 + 0.1 * i), height, 0]));
     muscle(anchor, pin(name, [p.x - 0.01, p.y, 0]), 0.011, s => s.dorsal);
   });
@@ -29,18 +31,25 @@ export function buildFinAnatomy(root) {
     for (let i = 0; i < 7; i++) {
       const u = i / 6, x = offset - 0.05 - u * 0.095, y = sign * (0.22 - 0.03 * u + offset * 0.2);
       const base = pin(prefix + (i < 3 ? 'j2' : 'j3'), [x, y, 0]);
-      const mid = pin(prefix + '2', [x - 0.065, y + sign * (0.09 - 0.06 * u), 0]);
-      const tip = pin(prefix + '3', [x - 0.18 + 0.1 * u, y + sign * (0.15 - 0.11 * u), 0]);
+      const mid = pin(prefix + '2', [offset - 0.127 - 0.02 * u, y + sign * (0.075 - 0.052 * u), 0]);
+      const tip = pin(prefix + '3', [offset - 0.228 + 0.071 * u, y + sign * (0.141 - 0.1 * u), 0]);
+      const anchor = pin(base.bone.parent.name, [x + 0.014 - u * 0.025, y * 0.4, 0]);
+      ray(base, anchor, 0.0046);
       ray(base, mid);
       ray(mid, tip, 0.003);
       muscle(pin(base.bone.parent.name, [x + 0.02, y * 0.68, 0]), base, 0.009, s => s.median);
     }
-    for (let i = 1; i <= (sign > 0 ? 9 : 8); i++) {
-      const name = (sign > 0 ? 'fu' : 'fd') + i;
-      const base = pin(name), p = base.bone.getWorldPosition(new THREE.Vector3());
-      ray(base, pin(name, [p.x - 0.031, p.y + sign * 0.01, 0]), 0.003);
-    }
   }
+
+  FINLETS.forEach(({ name, u }, i) => {
+    const base = pin(name), p = base.bone.getWorldPosition(new THREE.Vector3());
+    ray(base, pin(name, [p.x - 0.032, p.y + Math.sign(p.y) * 0.006, 0]), 0.0028);
+    ray(base, pin(base.bone.parent.name, [p.x + 0.012, p.y * 0.44, 0]), 0.002);
+    for (const [side, key] of [[-1, 'left'], [1, 'right']]) {
+      const anchor = pin(base.bone.parent.name, [p.x + 0.012, p.y * 0.72, side * (0.019 - 0.01 * u)]);
+      muscle(anchor, pin(name, [p.x - 0.007, p.y, side * 0.003]), 0.005, s => s.finlets[i][key]);
+    }
+  });
 
   for (const [suffix, z, key] of [['_L', -1, 'left'], ['_R', 1, 'right']]) {
     const pec = 'pec' + suffix, pelvis = 'pelv' + suffix;
@@ -55,6 +64,8 @@ export function buildFinAnatomy(root) {
       ray(base, mid);
       ray(mid, tip, 0.003);
     }
+    ray(pin('head', [0.46, -0.01, z * 0.17]), pin(pec), 0.009);
+    ray(pin('head', [0.47, -0.176, z * 0.08]), pin(pelvis), 0.005);
     muscle(pin('V01', [0.42, -0.16, z * 0.055]), pin(pelvis), 0.017, s => s.pelvic);
     for (let i = 0; i < 5; i++) {
       const u = i / 4;
@@ -70,11 +81,16 @@ export function buildFinAnatomy(root) {
 
   for (const [name, sign] of [['cauU', 1], ['cauD', -1]]) {
     muscle(pin('tail1', [-0.77, 0.004 + sign * 0.012, 0]), pin(name, [-0.865, 0.004 + sign * 0.105, 0]), 0.011, s => s.fan);
+    // 叶间的细肌束近似调节鳍条间距，尾下骨腹侧另有通往上叶的斜向肌束。
+    if (sign > 0) muscle(pin('tail1', [-0.766, -0.017, 0.005]), pin(name, [-0.829, 0.049, 0.005]), 0.007, s => s.fan);
     for (let i = 0; i <= 10; i++) {
       const u = i / 10, control = u < 0.6 ? name : 'cauM';
       const base = pin('tail1', [-0.802, 0.004 + sign * (0.053 - 0.048 * u), 0]);
-      const mid = pin(control, [-0.85 + 0.026 * u, 0.004 + sign * (0.17 - 0.151 * u), 0]);
+      const mid = pin(control, [-0.85 + 0.026 * u ** 0.7, 0.004 + sign * (0.17 - 0.151 * u), 0]);
       const tip = pin(control, [-0.988 + 0.14 * u ** 0.88, 0.004 + sign * (0.372 - 0.34 * u), 0]);
+      if (i % 2 === 0) {
+        muscle(base, pin(control, [-0.833, 0.004 + sign * (0.097 - 0.074 * u), 0.005]), 0.005, s => 1 - s.fan);
+      }
       ray(base, mid, 0.0042);
       ray(mid, tip, 0.003);
     }
@@ -104,7 +120,7 @@ export function buildFinAnatomy(root) {
       mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = true;
     };
   }
-  const bone = batch(rays, new THREE.CylinderGeometry(0.45, 1, 1, 6), 0xfffaf0);
+  const bone = batch(rays, new THREE.CylinderGeometry(0.29, 1, 1, 7), 0xe3d1ac);
   const tissue = batch(muscles, new THREE.SphereGeometry(1, 12, 8).scale(1, 0.5, 1), 0xe5ae9c, 0xdc1729);
   const tendon = batch(tendons, new THREE.CylinderGeometry(1, 1, 1, 8), 0x51acbd, 0xbffffb);
   return { group, update(fish, showMuscles) {

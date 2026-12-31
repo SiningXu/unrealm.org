@@ -1,6 +1,7 @@
 // 把物理算出的关节角度交给模型里的同名骨头。模型文件不用改，外皮和贴图照旧。
 import { Quaternion, Vector3 } from 'three';
 import { BODY } from './creature.js';
+import { FINLETS } from './fins.js';
 
 const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
 const JOINT0 = BODY[0][1];
@@ -23,9 +24,13 @@ export function bindBones(root) {
     axis(BODY[k][0], Y, f => f.th[k] - f.th[k - 1]);
   }
   for (const [name, lobe] of [['cauU', 1], ['cauM', 0], ['cauD', -1]]) {
-    axis(name, Y, f => f.th[13] - f.th[12]);
-    // 尾柄带动整个尾鳍，中央和上下叶在受力时产生弧度，鳍叶可小幅收展。
-    fin(name, Y, s => (lobe ? -0.45 : 0.7) * s.cup + lobe * 0.035 * (s.tendonR - s.tendonL));
+    // 中央鳍条与尾鳍根的求解角一致。两叶有额外弧度，侧偏仍在同一活动范围内。
+    axis(name, Y, f => {
+      const angle = f.th[13] - f.th[12], s = f.fins;
+      if (!lobe || !s) return angle;
+      const max = f.joints[12].max, curl = -1.15 * s.cup + lobe * 0.035 * (s.tendonR - s.tendonL);
+      return Math.max(-max, Math.min(max, angle + curl));
+    });
     if (lobe) fin(name, Z, s => -lobe * 0.18 * (s.fan - 0.5));
   }
 
@@ -51,10 +56,7 @@ export function bindBones(root) {
     fin(prefix + '2', Z, s => sign * 0.1 * (0.75 - s.median));
     fin(prefix + '3', Z, s => sign * 0.06 * (0.75 - s.median));
   }
-  // 小离鳍读取各自附着节的水流，沿用模型原本的父骨分布。
-  for (const [prefix, segments] of [['fu', [8, 9, 9, 10, 10, 10, 11, 11, 11]], ['fd', [9, 9, 10, 10, 11, 11, 11, 11]]]) {
-    segments.forEach((k, i) => fin(prefix + (i + 1), Y, s => (0.6 + i * 0.05) * s.flow[k]));
-  }
+  FINLETS.forEach(({ name }, i) => fin(name, Y, s => s.finlets[i].angle));
 
   return fish => {
     root.rotation.y = fish.th[0];
