@@ -1,61 +1,75 @@
-// 示意的金枪鱼骨架：39 节椎骨、棘突、肋骨、头骨、鳍条。形状是按体形画的，不是解剖扫描。
-// 每一节身体一块，物理把那一节转到哪，骨头就跟到哪。
+// 蓝鳍金枪鱼的三维解剖近似。39 节可见椎骨与驱动外皮的分段运动共用关节。
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { BODY, NB } from './creature.js';
+import { BODY, NJ } from './creature.js';
+import { BoneGeometry } from './bone-geometry.js';
+import { buildVertebra, buildHypurals, vertebrae } from './vertebrae.js';
+import { buildSkull } from './skull.js';
 import { buildFinAnatomy } from './fin-anatomy.js';
 
-// 体形：模型坐标 x → 半高、半宽
-const OUT = [[1, .02, .02], [.95, .066, .047], [.85, .111, .112], [.7, .174, .166], [.55, .221, .191], [.42, .249, .194], [.24, .261, .193], [.14, .256, .186], [.05, .244, .176], [-.05, .224, .163], [-.14, .196, .146], [-.24, .163, .123], [-.33, .128, .099], [-.43, .093, .075], [-.53, .055, .05], [-.7, .035, .03], [-1, .03, .01]];
-const shape = (x, c) => { let i = 1; while (i < OUT.length - 1 && OUT[i][0] > x) i++; const [a, b] = [OUT[i - 1], OUT[i]], t = Math.min(1, Math.max(0, (a[0] - x) / (a[0] - b[0]))); return a[c] + (b[c] - a[c]) * t; };
-const H = x => shape(x, 1), W = x => shape(x, 2), UP = new THREE.Vector3(0, 1, 0);
+const UP = new THREE.Vector3(0, 1, 0);
 
-function stick(a, b, r0, r1 = r0, n = 6) {
-  const A = new THREE.Vector3(...a), d = new THREE.Vector3(...b).sub(A), l = d.length(), g = new THREE.CylinderGeometry(r1, r0, l, n).translate(0, l / 2, 0);
-  return g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, d.divideScalar(l))).translate(A.x, A.y, A.z);
+// 每个活动间隙的两端分别固定在相邻骨面上。内侧受压、外侧拉长。
+// 蓝绿到琥珀色表示接近模型上限，颜色不表示测得的组织应力。
+function buildConnections() {
+  const n = 16, geometry = new THREE.BufferGeometry(), indices = [];
+  const positions = new THREE.BufferAttribute(new Float32Array(2 * n * NJ * 3), 3);
+  const colors = new THREE.BufferAttribute(new Float32Array(positions.count * 3), 3);
+  geometry.setAttribute('position', positions);
+  geometry.setAttribute('color', colors);
+  for (let j = 0; j < NJ; j++) {
+    for (let i = 0; i < n; i++) {
+      const a = j * 2 * n + i, b = j * 2 * n + (i + 1) % n;
+      indices.push(a,b,a+n, b,b+n,a+n);
+    }
+  }
+  geometry.setIndex(indices);
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  const cool = new THREE.Color(0x6cb9be), hot = new THREE.Color(0xff8c30), tint = new THREE.Color();
+  mesh.frustumCulled = false;
+  return { mesh, update(f, selected) {
+    for (let j = 0; j < NJ; j++) {
+      const { gap, radius, onset, max } = f.joints[j];
+      const q = f.th[j + 1] - f.th[j];
+      const u = THREE.MathUtils.clamp((Math.abs(q) - onset) / (max - onset), 0, 1);
+      for (let end = 0; end < 2; end++) {
+        const k = j + end, dx = (end ? -0.5 : 0.5) * gap;
+        for (let i = 0; i < n; i++) {
+          const index = (2 * j + end) * n + i, a = i * Math.PI * 2 / n;
+          const y = radius * 0.86 * Math.sin(a), z = radius * Math.cos(a);
+          positions.setXYZ(index, f.px[j+1] + dx*f.cos[k] + z*f.sin[k], y,
+            -f.py[j+1] - dx*f.sin[k] + z*f.cos[k]);
+          tint.copy(cool).lerp(hot, u).multiplyScalar((j === selected ? 1.8 : 0.85) + 0.1 * Math.sin(a));
+          colors.setXYZ(index, tint.r, tint.g, tint.b);
+        }
+      }
+    }
+    positions.needsUpdate = colors.needsUpdate = true;
+  } };
 }
-const chain = (pts, r0, r1) => pts.slice(1).map((p, i) => { const n = pts.length - 1, r = u => r0 + (r1 - r0) * u; return stick(pts[i], p, r(i / n), r((i + 1) / n)); });
 
 export function buildSkeleton(root) {
-  const parts = Array.from({ length: NB }, () => []), skull = [];
-  const add = (k, ...g) => parts[k].push(...g);
-
-  // 椎骨：躯干 30 节，尾柄 7 节，尾根 2 节
-  const verts = [];
-  for (let k = 1; k <= 10; k++) for (let i = 0; i < 3; i++) verts.push([k, (i + .5) / 3, BODY[k][2] / 3]);
-  for (let i = 0; i < 7; i++) verts.push([11, (i + .5) / 7, BODY[11][2] / 7]);
-  for (let i = 0; i < 2; i++) verts.push([12, (i + .5) / 3, BODY[12][2] / 3]);
-  for (const [k, u, l] of verts) {
-    const x = BODY[k][1] - u * BODY[k][2], h = H(x), w = W(x), r = .009 + .05 * h, back = Math.min(.5 * h, .1);
-    const hour = new THREE.LatheGeometry([[.001, -.48], [1, -.48], [.62, 0], [1, .48], [.001, .48]].map(([a, b]) => new THREE.Vector2(a * r, b * l)), 10).rotateZ(Math.PI / 2).translate(x, 0, 0);
-    add(k, hour, stick([x, r * .7, 0], [x - back, h * .82, 0], r * .42, r * .12));             // 上棘突
-    if (x < .06) add(k, stick([x, -r * .7, 0], [x - back, -h * .82, 0], r * .42, r * .12));    // 下棘突
-    else for (const s of [1, -1]) add(k, ...chain([[x, -r * .4, s * r * .6], [x - .02, -h * .2, s * w * .66], [x - .05, -h * .55, s * w * .68], [x - .075, -h * .84, s * w * .28]], r * .3, r * .1)); // 肋骨
-  }
-
-  // 头骨、眼眶、上下颌、鳃盖、肩带
-  skull.push(new THREE.SphereGeometry(1, 20, 14).scale(.185, .062, .066).translate(.665, .055, 0), stick([.84, .05, 0], [.99, .005, 0], .034, .01, 8));
-  for (const s of [1, -1]) {
-    add(0, new THREE.TorusGeometry(.048, .0085, 8, 22).rotateY(s * .35).translate(.812, .03, s * .1));
-    add(0, ...chain([[.992, -.004, 0], [.92, -.022, s * .05], [.79, -.055, s * .1]], .011, .008));
-    add(0, ...chain([[.98, -.03, 0], [.9, -.062, s * .052], [.77, -.1, s * .098], [.7, -.05, s * .12]], .012, .009));
-    add(0, new THREE.SphereGeometry(1, 16, 12).scale(.07, .108, .01).rotateY(s * .22).translate(.61, -.035, s * .158));
-    add(0, ...chain([[.7, -.05, s * .12], [.72, .06, s * .075]], .01, .01));
-    add(0, ...chain([[.5, .14, s * .05], [.485, .03, s * .165], [.5, -.1, s * .15], [.56, -.2, s * .03]], .011, .008));
-  }
-
-  // 尾柄的骨板跟随第 12 节，鳍条单独跟随 GLB 的鳍骨。
-  add(12, new THREE.SphereGeometry(1, 12, 10).scale(.05, .062, .006).translate(-.795, .004, 0));
-  const fins = buildFinAnatomy(root);
-  const bone = new THREE.MeshStandardMaterial({ color: 0xfffaf0, roughness: .55, emissive: 0x3a372e }), group = new THREE.Group();
-  const meshes = parts.slice(0, -1).map((g, k) => { const m = new THREE.Mesh(mergeGeometries(g.map(q => q.translate(-BODY[k][1], 0, 0))), bone); m.frustumCulled = false; group.add(m); return m; });
-  const cranium = new THREE.Mesh(mergeGeometries(skull.map(q => q.translate(-BODY[0][1], 0, 0))), bone.clone()); meshes[0].add(cranium);
-  group.add(fins.group);
-  return { group, cranium, update(f, showMuscles) {
+  const parts = Array.from({ length: NJ + 1 }, () => new BoneGeometry()), roof = new BoneGeometry();
+  buildSkull(parts[0], roof);
+  for (const v of vertebrae()) buildVertebra(parts[v.k], v);
+  buildHypurals(parts[12], parts[13]);
+  const group = new THREE.Group();
+  const bone = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.79, side: THREE.DoubleSide });
+  const meshes = parts.map((g, k) => {
+    const m = new THREE.Mesh(g.finish(BODY[k][1]), bone);
+    group.add(m);
+    return m;
+  });
+  const cranium = new THREE.Mesh(roof.finish(BODY[0][1]), bone.clone());
+  meshes[0].add(cranium);
+  const fins = buildFinAnatomy(root), links = buildConnections();
+  group.add(fins.group, links.mesh);
+  for (const m of [...meshes, cranium]) m.castShadow = m.receiveShadow = true;
+  return { group, cranium, segments: meshes, connections: links.mesh, update(f, showMuscles, selected = null) {
     for (let k = 0; k < meshes.length; k++) {
       meshes[k].position.set(f.px[k], 0, -f.py[k]);
       meshes[k].rotation.y = f.th[k];
     }
+    links.update(f, selected);
     fins.update(f, showMuscles);
   } };
 }

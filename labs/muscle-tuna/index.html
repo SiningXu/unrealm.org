@@ -24,7 +24,7 @@ header p{color:var(--mute);font-size:14px;margin-top:4px}
 </style>
 <header>
   <h1>同一条鱼，两种动法</h1>
-  <p>点鱼就推它，点水面换猎物的位置，左右拖动转视角。</p>
+  <p id="hint">点鱼就推它，点水面换猎物的位置，左右拖动转视角。</p>
 </header>
 
 <style>
@@ -63,13 +63,34 @@ header p{color:var(--mute);font-size:14px;margin-top:4px}
 #fin-toggle[aria-pressed=true]{border-color:#70e5d8;color:#94fff2}
 #fin-toggle:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 .compare-note{margin-top:10px}
+.stage.inspecting{grid-template-columns:1fr}
+.inspecting .fish:first-of-type{display:none}
+.inspecting #viewB{height:clamp(260px,calc(100svh - 324px),620px)}
+#joints{display:grid;align-content:center;gap:10px}
+#joints[hidden],.two[hidden]{display:none}
+.joint-actions{display:flex;align-items:center;gap:6px}
+.joint-actions select,.joint-actions button{height:38px;border:1px solid #53919b;font:inherit;color:var(--ink);background:#0f5462;cursor:pointer;border-radius:5px;padding:0 9px}
+.joint-actions select{flex:1}
+.joint-actions button[aria-pressed=true]{color:#94fff2;border-color:#70e5d8}
+.joint-actions :focus-visible{outline:3px solid var(--gold);outline-offset:1px}
+.reading{display:flex;gap:5px;align-items:baseline;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.reading strong{font-weight:600;color:var(--ink)}
+@media(max-width:364px){.reading{font-size:12px;gap:3px}}
+#joint-bars{display:grid;grid-template-columns:repeat(13,minmax(0,1fr));gap:4px}
+#joint-bars span{height:18px;display:flex;align-items:flex-end;background:#06323c}
+#joint-bars span.active{outline:1px solid var(--ink);outline-offset:1px}
+#joint-bars i{height:100%;width:100%;transform-origin:bottom;background:#70e5d8}
+#joint-bars i.loaded{background:#ffa949}
+.joint-key{display:flex;justify-content:space-between;gap:6px;font-size:12px}
+.joint-key b{font-weight:500;color:#ffc57b}
+@media(max-width:420px){.joint-actions button,.joint-actions select{padding:0 5px}#joints{gap:7px}}
 @media(max-width:679px){.compare-note{display:none}.fin-row{gap:6px}}
 @media(min-width:680px){.stage{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 4px}.view{height:clamp(300px,56svh,560px)}}
 </style>
 <main class="stage">
   <canvas id="sea" aria-hidden="true"></canvas>
   <section class="fish">
-    <div class="view" id="viewA" role="img" aria-label="原来的鱼，俯视，播放存好的动画">
+    <div class="view" id="viewA" role="img" aria-label="原来的鱼，播放存好的动画">
       <div class="load">正在载入模型</div>
       <h2>原来的<small>播放存好的动作</small></h2>
       <span class="tag"><i></i>猎物</span>
@@ -79,10 +100,20 @@ header p{color:var(--mute);font-size:14px;margin-top:4px}
     </div>
   </section>
   <section class="fish">
-    <div class="view" id="viewB" role="img" aria-label="改完的鱼，俯视，肌肉拉着脊柱游动">
+    <div class="view" id="viewB" role="img" aria-label="改完的鱼，肌肉拉着脊柱游动">
       <div class="load">正在载入模型</div>
       <h2>改完的<small>肌肉拉着脊柱动</small></h2>
       <span class="tag"><i></i>猎物</span>
+    </div>
+    <div class="strip" id="joints" hidden>
+      <div class="joint-actions">
+        <select id="joint-pick" aria-label="选择要观察的活动关节"><option value="">自动 · 最接近上限</option></select>
+        <button type="button" id="detail" aria-pressed="false">看局部</button>
+        <button type="button" id="expand" aria-pressed="false">放大</button>
+      </div>
+      <div class="reading"><strong id="region"></strong><span>弯曲 <strong id="angle"></strong> / 模型上限 <strong id="bound"></strong></span><span>内侧间隙 <strong id="gap"></strong></span></div>
+      <div id="joint-bars" aria-hidden="true"></div>
+      <div class="joint-key"><span>尾</span><span>高度表示弯曲比例 · <b>橙色表示阻力增大</b></span><span>头</span></div>
     </div>
     <div class="strip two">
       <div class="brain"><span>快慢</span><div class="meter"><i id="drive"></i></div><span>转向</span><div class="meter mid"><i id="turn"></i></div></div>
@@ -135,9 +166,14 @@ header p{color:var(--mute);font-size:14px;margin-top:4px}
     <h2>哪些是真的，哪些是示意</h2>
     <ul>
       <li>原来那条的动作是模型自带的动画。往哪游是这个页面里的一段简单程序，不代表 unrealm.org 的做法。</li>
-      <li>改完的鱼用 11 对等效躯干肌发力。胸鳍改变阻力，尾腱传递力矩，背鳍、腹鳍和臀鳍收展。小离鳍按局部水流偏转。</li>
+      <li>改完的鱼用 11 对等效躯干肌发力。胸鳍改变阻力，尾腱传递力矩，背鳍、腹鳍和臀鳍收展。小离鳍响应两侧肌群和局部水流。</li>
       <li>鱼只在水平面游动。关节位置和体形量自模型，肌力、阻力和鳍的活动范围由演示调校。骨头、肌肉和肌腱用简化形状表示。</li>
     </ul>
+  </div>
+  <div>
+    <h2>骨节能弯多少</h2>
+    <p>在“骨骼”里点脊柱或从菜单选一段，再点“看局部”。弯曲时，骨缝内侧变窄，外侧拉长。蓝绿色的连接逐渐变橙时，继续弯曲需要更大的力。点“推一把”可以测试选中的部位。</p>
+    <p>39 节椎骨按体段一起运动。模型求解 12 处脊柱连接和 1 处尾鳍根部连接。角度与间隙是演示估计值，参考了<a href="https://ctseibutsu.jp/ex/maguro.html">蓝鳍金枪鱼 CT 图</a>和<a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC3427503/">硬骨鱼椎间组织研究</a>。</p>
   </div>
   <div>
     <h2>模型来源</h2>

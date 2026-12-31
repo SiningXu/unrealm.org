@@ -17,14 +17,15 @@ export function measure(params, drive = 1, T = 11, dt = 0.002, from = 6) {
     }
   }
   const dx = f.x - p0[0], dy = f.y - p0[1], dist = Math.hypot(dx, dy), cyc_t = m * dt, ux = dx / dist, uy = dy / dist;
-  const sway = ys.map(a => { // remove the straight path, keep the side-to-side part
+  const sway = ys.map(a => { // Peak-to-peak lateral travel in BL after removing drift.
     const L = a.length, v = a.map(([x, y], i) => -x * uy + y * ux), s0 = (v[L - 1] - v[0]) / (L - 1), w = v.map((q, i) => q - s0 * i);
-    return (Math.max(...w) - Math.min(...w)) / 2;
+    const bodyLength = BODY[0][1] + BODY[0][2] - BODY[NB - 1][1] + BODY[NB - 1][2];
+    return (Math.max(...w) - Math.min(...w)) / bodyLength;
   });
   const sl = (hd[hd.length - 1] - hd[0]) / (hd.length - 1), h2 = hd.map((q, i) => q - sl * i);
   return { bl: dist / cyc_t / 2, freq, sway, joint: Array.from(re, (r, j) => Math.hypot(r, im[j]) * 57.2958), lagc: Array.from(re, (r, j) => Math.atan2(im[j], r) / 6.28318), head: (Math.max(...h2) - Math.min(...h2)) / 2 * 57.3, drift: Math.abs(sl / dt) * 57.3 };
 }
 if (process.argv[1].endsWith('measure.mjs')) {
-  const fmt = r => r.bad ? 'unstable' : `speed ${r.bl.toFixed(2)} BL/s  beat ${r.freq.toFixed(2)} Hz  sway/BL V01 ${r.sway[0].toFixed(3)} V06 ${r.sway[1].toFixed(3)} hyp ${r.sway[2].toFixed(3)} fin ${r.sway[3].toFixed(3)}  head ±${r.head.toFixed(1)}°\n   joints ${r.joint.map(v => v.toFixed(1)).join(' ')}`;
+  const fmt = r => r.bad ? 'unstable' : `speed ${r.bl.toFixed(2)} BL/s  beat ${r.freq.toFixed(2)} Hz  peak-to-peak/BL V01 ${r.sway[0].toFixed(3)} V06 ${r.sway[1].toFixed(3)} hyp ${r.sway[2].toFixed(3)} fin ${r.sway[3].toFixed(3)}  head ±${r.head.toFixed(1)}°\n   joints ${r.joint.map(v => v.toFixed(1)).join(' ')}`;
   const t = performance.now(); console.log('drive 1.0', fmt(measure({}, 1))); console.log('ms', (performance.now() - t).toFixed(0)); console.log('drive 0.5', fmt(measure({}, 0.5)));
 }

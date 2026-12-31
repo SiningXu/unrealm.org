@@ -8,7 +8,8 @@ const camera = new PerspectiveCamera(28, 1, 1, 60);
 const point = new Vector3();
 
 function checkFrame(world, w, h, az, span) {
-  world.frame(camera, w, h, az, span);
+  if (span === 'anatomy') world.inspect(camera, w, h, az);
+  else world.frame(camera, w, h, az, span);
   const f = world.fish;
   const [noseX, noseY] = f.nose();
   // Include both fin tips, not just the tail joint. Approximate the
@@ -43,6 +44,8 @@ for (const fps of [30, 60, 120]) {
         for (const world of [a, b]) {
           checkFrame(world, 390, 240, 0, 3.9);
           checkFrame(world, 618, 504, i * 0.01, 3.2);
+          checkFrame(world, 1240, 560, i * 0.03, 'anatomy');
+          checkFrame(world, 390, 240, i * 0.03, 'anatomy');
         }
       }
       if (i === fps * 40) {
@@ -76,7 +79,7 @@ test('framing survives a push, rotating the camera and portrait/landscape change
       world.step(STEP);
       if (i % 10) continue;
       world.follow(10 * STEP);
-      for (const span of [3.2, 3.9, 4.6]) {
+      for (const span of ['anatomy', 3.9, 4.6]) {
         checkFrame(world, 667, 168, i * 0.013, span);
         checkFrame(world, 338, 560, i * 0.013, span);
       }

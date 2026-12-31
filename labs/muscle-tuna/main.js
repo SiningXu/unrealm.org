@@ -6,6 +6,7 @@ import { createSwimmer, Pursuit, STEP } from './pursuit.js';
 import { Puppet, CLIPS, PIVOT } from './puppet.js';
 import { buildSkeleton, buildRig } from './skeleton.js';
 import { bindBones } from './bind.js';
+import { jointPanel } from './joint-panel.js';
 
 const $ = id => document.getElementById(id);
 const JOINT0 = BODY[0][1], MODEL_BYTES = 3533424;
@@ -157,14 +158,41 @@ class World extends Pursuit {
     }
     pos.needsUpdate = col.needsUpdate = true;
   }
-  aim(w, h, az) {
-    this.frame(this.camera, w, h, az, this.span);
+  aim(w, h, az, focus = null) {
+    if (this.anatomy) this.inspect(this.camera, w, h, az, focus);
+    else this.frame(this.camera, w, h, az, this.span);
+  }
+  setAnatomy(active) {
+    this.anatomy = active;
+    this.scene.background.setHex(active ? 0x082938 : 0x3aaab0);
+    this.scene.environmentIntensity = active ? 0.45 : 0.75;
+    this.model.traverse(m => { if (m.isSkinnedMesh) m.castShadow = !active; });
+    const shadow = this.sun.shadow, r = active ? 1.3 : 2.6;
+    shadow.normalBias = active ? 0.0015 : 0;
+    shadow.bias = active ? -0.00008 : 0;
+    Object.assign(shadow.camera, { left: -r, right: r, top: r, bottom: -r });
+    shadow.camera.updateProjectionMatrix();
+    this.floor.visible = this.preyMesh.visible = this.wake.visible = this.ring.visible = !active;
+    this.tag.style.display = active ? 'none' : '';
   }
   label(w, h) { // “猎物”两个字跟着猎物走；出了画面就停在边上指方向
     const v = at(this.prey.x, this.prey.y).project(this.camera); let x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h;
     const X = clamp(x, 34, w - 34), Y = clamp(y, 54, h - 20), out = Math.hypot(x - X, y - Y) > 4;
     this.tag.style.transform = `translate(${X}px, ${out ? Y : Y - 26}px) translate(-50%, -50%)`; this.tag.classList.toggle('out', out);
     if (out) this.tag.firstElementChild.style.transform = `rotate(${Math.atan2(y - Y, x - X)}rad)`;
+  }
+  // 侧视时点击投影上的关节，避免把接近水平的视线延长到很远的水面上。
+  nearestJoint(event) {
+    const rect = this.view.getBoundingClientRect(), f = this.fish;
+    const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    let best = 32, joint = null;
+    for (let k = 1; k < NB; k++) {
+      const p = f.px ? at(f.px[k], f.py[k]) : this.model.getObjectByName(BODY[k][0]).getWorldPosition(new THREE.Vector3());
+      p.project(this.camera);
+      const d = Math.hypot(x - (1 + p.x) * rect.width / 2, y - (1 - p.y) * rect.height / 2);
+      if (Math.abs(p.z) < 1 && d < best) { best = d; joint = k - 1; }
+    }
+    return joint;
   }
   pick(nx, ny) { // 屏幕上的点 → 水平面上的位置
     const ray = new THREE.Raycaster(); ray.setFromCamera(new THREE.Vector2(nx, ny), this.camera); const o = ray.ray.origin, d = ray.ray.direction, k = -o.y / d.y; return [o.x + k * d.x, -(o.z + k * d.z)];
@@ -206,8 +234,8 @@ async function start() {
     g.customProgramCacheKey = () => `glass${base}${rim}`; return g;
   };
   // 只看骨骼时，外皮变成骨头背后的一层深色剪影
-  const inner = new THREE.MeshBasicMaterial({ color: 0x07404c, side: THREE.BackSide, transparent: true, opacity: 0.86, depthWrite: false });
-  const film = new THREE.MeshBasicMaterial({ color: 0x07404c, side: THREE.DoubleSide, transparent: true, opacity: 0.3, depthWrite: false });
+  const inner = new THREE.MeshBasicMaterial({ color: 0x276070, side: THREE.BackSide, transparent: true, opacity: 0.43, depthWrite: false });
+  const film = new THREE.MeshBasicMaterial({ color: 0x296378, side: THREE.DoubleSide, transparent: true, opacity: 0.18, depthWrite: false });
   const skins = [...meshes(modelA).map(o => ({ o, right: false })), ...meshes(modelB).map(o => ({ o, right: true }))].map(({ o, right }) => {
     const m = o.material, eye = /Hard/.test(m.name), fin = /Fins/.test(m.name);
     return { o, eye, skin: m, muscle: !right || eye ? m : fin ? glass(m, '0.35', '0.6') : glass(m, '0.10', '0.75'), bone: fin ? film : inner };
@@ -233,16 +261,25 @@ async function start() {
   const press = (id, on) => $(id).setAttribute('aria-pressed', on);
   const poke = (seg, s) => { worlds.forEach(w => w.poke(seg, s)); if (!running) play(true); };
   function play(on) { running = on; $('play').textContent = on ? '暂停' : '播放'; dirty = true; }
-  const SAY = { skin: ['播放存好的动作', '肌肉驱动游动'], muscle: ['播放存好的动作', '肌群发力，尾腱传力'], bone: [`模型里的 ${rig.count} 个控制点`, '39 节示意椎骨与鳍条'] };
+  const joints = jointPanel(fish, () => { dirty = true; });
+  const hint = $('hint').textContent;
+  let boneAz = 0;
+  const SAY = { skin: ['播放存好的动作', '肌肉驱动游动'], muscle: ['播放存好的动作', '肌群发力，尾腱传力'], bone: [`模型里的 ${rig.count} 个控制点`, '39 节椎骨 · 13 处活动连接'] };
   function look(m) {
-    mode = m; dirty = true; worlds.forEach(w => { w.want = { skin: 4.6, muscle: 3.9, bone: 3.2 }[m]; }); // 越往里看，镜头越近
+    mode = m; dirty = true;
+    joints.show(mode === 'bone');
+    $('hint').textContent = mode === 'bone' ? '点脊柱选关节，左右拖动转视角，用“推一把”测试。' : hint;
+    worlds.forEach(w => {
+      w.setAnatomy(m === 'bone');
+      w.want = m === 'skin' ? 4.6 : 3.9;
+    });
     insides.group.visible = m === 'muscle'; skeleton.group.visible = m !== 'skin'; rig.group.visible = m === 'bone';
     const c = skeleton.cranium.material; c.transparent = m === 'muscle'; c.opacity = m === 'muscle' ? 0.35 : 1; c.depthWrite = m !== 'muscle'; c.needsUpdate = true;
     skins.forEach(s => { s.o.material = s[m]; s.o.visible = !(s.eye && m === 'bone'); });
-    views.forEach((v, i) => { v.querySelector('small').textContent = i && !fish.fins ? '躯干发力，尾部随动' : SAY[m][i]; });
+    views.forEach((v, i) => { v.querySelector('small').textContent = i && !fish.fins && m !== 'bone' ? '躯干发力，尾部随动' : SAY[m][i]; });
     for (const b of $('mode').children) b.setAttribute('aria-pressed', b.dataset.m === m);
   }
-  $('push').onclick = () => { poke(3, side); side = -side; };
+  $('push').onclick = () => { poke(mode === 'bone' ? joints.joint + 1 : 3, side); side = -side; };
   $('slow').onclick = () => { rate = rate === 1 ? 0.2 : 1; press('slow', rate !== 1); };
   for (const b of $('mode').children) b.onclick = () => look(b.dataset.m);
   $('play').onclick = () => play(!running);
@@ -257,11 +294,24 @@ async function start() {
 
   worlds.forEach(w => {
     let down = null; const v = w.view;
-    v.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, az, t: e.timeStamp, moved: false }; });
-    addEventListener('pointermove', e => { if (!down) return; const dx = e.clientX - down.x; if (Math.abs(dx) > 8) down.moved = true; if (down.moved) { az = down.az - dx * 0.008; dirty = true; } });
+    v.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, az: mode === 'bone' ? boneAz : az, t: e.timeStamp, moved: false }; });
+    addEventListener('pointermove', e => {
+      if (!down) return;
+      const dx = e.clientX - down.x;
+      if (Math.abs(dx) > 8) down.moved = true;
+      if (!down.moved) return;
+      if (mode === 'bone') boneAz = down.az - dx * 0.008;
+      else az = down.az - dx * 0.008;
+      dirty = true;
+    });
     addEventListener('pointercancel', () => { down = null; });
     addEventListener('pointerup', e => {
       if (!down) return; const d = down; down = null; if (d.moved || Math.abs(e.clientY - d.y) > 10 || e.timeStamp - d.t > 600) return;
+      if (mode === 'bone') {
+        const joint = w.nearestJoint(e);
+        if (joint !== null) joints.select(joint);
+        return;
+      }
       const r = v.getBoundingClientRect(), [x, y] = w.pick((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), hit = w.segmentAt(x, y);
       if (hit) return poke(hit.seg, hit.side);
       const [cx, cy] = w.centre(), dist = Math.hypot(x - cx, y - cy), bearing = Math.atan2(y - cy, x - cx) - w.fish.course();
@@ -274,11 +324,16 @@ async function start() {
     if (canvas.width !== Math.round(box.width * dpr) || canvas.height !== Math.round(box.height * dpr)) { renderer.setPixelRatio(dpr); renderer.setSize(box.width, box.height, false); }
     bind(fish);
     if (mode === 'muscle') insides.update(fish);
-    if (mode !== 'skin') skeleton.update(fish, mode === 'muscle');
+    if (mode === 'bone') joints.update();
+    if (mode !== 'skin') skeleton.update(fish, mode === 'muscle', mode === 'bone' ? joints.joint : null);
     for (const w of worlds) {
       const r = w.view.getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight || !r.width) continue;
       w.span += (w.want - w.span) * 0.12; if (Math.abs(w.want - w.span) > 0.01) dirty = true;
-      w.pose(); if (w === A && mode === 'bone') rig.update(); w.aim(r.width, r.height, az); w.label(r.width, r.height);
+      w.pose();
+      if (w === A && mode === 'bone') rig.update();
+      if (w === B && mode === 'bone' && joints.focus !== null) w.arrow.visible = false;
+      w.aim(r.width, r.height, mode === 'bone' ? boneAz : az, w === B ? joints.focus : null);
+      if (mode !== 'bone') w.label(r.width, r.height);
       const y = box.bottom - r.bottom; renderer.setViewport(r.left - box.left, y, r.width, r.height); renderer.setScissor(r.left - box.left, y, r.width, r.height); renderer.render(w.scene, w.camera);
     }
     status();

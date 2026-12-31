@@ -1,4 +1,5 @@
 import { BODY, MuscleFish, brain } from './creature.js';
+import { PIVOT } from './puppet.js';
 
 // 两边使用同一组相对于鱼的方位和距离，各自追到后再放下一只。
 const bearings = [0.9, -0.7, 1.15, -1.2, 0.5, -0.95, 1.3, -0.45];
@@ -70,6 +71,26 @@ export class Pursuit {
     this.cvy += 1.5 * ey * dt;
   }
 
+  // 骨骼视图随鱼转向。默认给整条鱼和鳍尖留边，可单独靠近某个关节看端面。
+  inspect(camera, width, height, azimuth, joint = null) {
+    const f = this.fish, close = joint !== null && !!f.px;
+    const aspect = width / height, tanY = Math.tan(camera.fov * Math.PI / 360);
+    const heading = close ? (f.th[joint] + f.th[joint + 1]) / 2 : f.course();
+    const az = heading + azimuth, elevation = close ? 1.13 : 0.18;
+    const k = close ? joint + 1 : 6;
+    const x = f.px ? f.px[k] : f.x - PIVOT * Math.cos(heading);
+    const z = f.px ? -f.py[k] : -(f.y - PIVOT * Math.sin(heading));
+    const span = close ? Math.max(0.24 / aspect, 0.145)
+      : Math.max(2.48 / aspect, 1.39 + 0.64 * Math.abs(Math.sin(azimuth)));
+    const d = span / (2 * tanY), reach = d * Math.cos(elevation);
+    camera.aspect = aspect;
+    camera.near = close ? 0.01 : 1;
+    camera.updateProjectionMatrix();
+    camera.position.set(x + reach * Math.sin(az), d * Math.sin(elevation), z + reach * Math.cos(az));
+    camera.lookAt(x, 0, z);
+    camera.updateMatrixWorld();
+  }
+
   frame(camera, width, height, azimuth, span) {
     const elevation = 0.94, aspect = width / height;
     const tanY = Math.tan(camera.fov * Math.PI / 360);
@@ -84,6 +105,7 @@ export class Pursuit {
     const tx = x + dx * blend, tz = -(y + dy * blend);
     const reach = distance * Math.cos(elevation);
     camera.aspect = aspect;
+    camera.near = 1;
     camera.updateProjectionMatrix();
     camera.position.set(tx + reach * Math.sin(azimuth), distance * Math.sin(elevation), tz + reach * Math.cos(azimuth));
     camera.lookAt(tx, 0, tz);
