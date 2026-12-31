@@ -1,6 +1,7 @@
 // 一条靠肌肉游动的金枪鱼：骨骼 → 肌肉 → 脊髓 → 大脑，再加上水。这里没有任何存好的动作。
 // 俯视平面内的物理：x 向前，y 向左，角度逆时针为正。单位：米、千克、秒、牛。
 import { FinControl } from './fins.js';
+import { JOINTS, resistance } from './joints.js';
 
 // 每一节的关节位置、长度、半高、半宽，量自 Unrealm 的 bluefin-tuna-v3-lod2.glb（体长 2 米）。
 export const BODY = [
@@ -35,6 +36,20 @@ export const TUNED = {
 
 const RHO = 1000, N = NB + 2;
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+
+// 用本步已分解的有效质量矩阵求解。关节到限时可复用同一次 Cholesky 分解。
+function solve(A, v) {
+  for (let i = 0; i < N; i++) {
+    let x = v[i];
+    for (let k = 0; k < i; k++) x -= A[i * N + k] * v[k];
+    v[i] = x / A[i * N + i];
+  }
+  for (let i = N - 1; i >= 0; i--) {
+    let x = v[i];
+    for (let k = i + 1; k < N; k++) x -= A[k * N + i] * v[k];
+    v[i] = x / A[i * N + i];
+  }
+}
 
 // 肌肉的力：长度曲线、速度曲线、被动拉力（Hill 型，和 MuJoCo 的公式一致）
 const LMIN = 0.5, LMAX = 1.6, VMAX = 1.5, FPMAX = 1.3, FVMAX = 1.2;
@@ -102,6 +117,9 @@ export class MuscleFish {
     }
 
     // 关节弹性（脊柱、皮和腱）
+    this.joints = JOINTS;
+    this.impulses = new Float64Array(NJ);
+    this.response = Array.from({ length: NJ }, () => new Float64Array(N));
     this.k = new Float64Array(NJ);
     for (let j = 0; j < 10; j++) this.k[j] = p.kMin + p.kBody * (h[j + 1] / 0.261) ** (2 * p.kPow);
     this.k[10] = p.kHyp; this.k[11] = p.kTail; this.k[12] = p.kFin;
@@ -130,6 +148,8 @@ export class MuscleFish {
     this.th = new Float64Array(NB).fill(heading); this.om = new Float64Array(NB);
     this.act = new Float64Array(2 * NM); this.nerve = new Float64Array(2 * NM);
     this.phase = new Float64Array(NM); for (let j = 1; j < NM; j++) this.phase[j] = this.phase[j - 1] - this.lag[j];
+    this.impulses.fill(0);
+    this.makeRoomFor = null;
     this.pushes = []; this.time = 0; this.pose();
   }
 
@@ -180,6 +200,35 @@ export class MuscleFish {
     rhs[2 + k] -= s * (-sin[k] * fx + cos[k] * fy);
   }
 
+  // 极端外推可能在一步内越过软组织的缓冲区。对相邻两节施加一对等反角冲量，
+  // 用有效质量分配速度变化，连带更新整条鱼。多处同时到限时迭代至相容。
+  constrain(dt) {
+    const { joints, th, om, impulses, response, A } = this;
+    impulses.fill(0);
+    for (let pass = 0; pass < 128; pass++) {
+      let changed = false;
+      for (let j = 0; j < NJ; j++) {
+        const max = joints[j].max, a = j + 2, b = a + 1;
+        const next = th[j + 1] - th[j] + dt * (om[j + 1] - om[j]);
+        if (!impulses[j] && Math.abs(next) <= max) continue;
+        const v = response[j];
+        if (!impulses[j]) {
+          v.fill(0); v[a] = -1; v[b] = 1;
+          solve(A, v);
+        }
+        const mobility = v[b] - v[a], free = next - dt * mobility * impulses[j];
+        const required = (clamp(free, -max, max) - free) / (dt * mobility);
+        const delta = required - impulses[j];
+        if (Math.abs(dt * mobility * delta) < 1e-10) continue;
+        impulses[j] = required;
+        this.vx += delta * v[0]; this.vy += delta * v[1];
+        for (let k = 0; k < NB; k++) om[k] += delta * v[2 + k];
+        changed = true;
+      }
+      if (!changed) break;
+    }
+  }
+
   step(dt, drive, turn, wet = true) {
     const { p, A, rhs, g, th, om, cos, sin, S, T, len, act, nerve } = this;
     this.spine(dt, drive, turn);
@@ -205,8 +254,10 @@ export class MuscleFish {
 
     // 关节：弹性 + 左右两条肌肉
     for (let j = 0; j < NJ; j++) {
-      const q = th[j + 1] - th[j], qd = om[j + 1] - om[j], soft = 1 + (q / p.limit) ** 2; // 弯得越大越硬
-      let tq = -this.k[j] * soft * q - p.zeta * this.k[j] * qd, damp = p.zeta * this.k[j];
+      const q = th[j + 1] - th[j], qd = om[j + 1] - om[j];
+      const soft = resistance(this.joints[j], q, qd, this.k[j], p.limit);
+      let tq = -this.k[j] * (q + p.zeta * qd) + soft.torque;
+      let damp = p.zeta * this.k[j] + soft.damping;
       if (j >= NM && this.fins) tq += this.fins.torque(j);
       if (j < NM) {
         const m = this.muscle[j], cq = Math.cos(q), sq = Math.sin(q);
@@ -223,7 +274,7 @@ export class MuscleFish {
         }
       }
       rhs[2 + j + 1] += tq; rhs[2 + j] -= tq;
-      const imp = dt * damp + dt * dt * this.k[j] * soft, a = 2 + j, b = 3 + j;
+      const imp = dt * damp + dt * dt * (this.k[j] + soft.tangent), a = 2 + j, b = 3 + j;
       A[a * N + a] += imp; A[b * N + b] += imp; A[b * N + a] -= imp;
     }
 
@@ -255,10 +306,12 @@ export class MuscleFish {
         A[i * N + j] = i === j ? Math.sqrt(Math.max(v, 1e-12)) : v / A[j * N + j];
       }
     }
-    for (let i = 0; i < N; i++) { let v = rhs[i]; for (let k = 0; k < i; k++) v -= A[i * N + k] * rhs[k]; rhs[i] = v / A[i * N + i]; }
-    for (let i = N - 1; i >= 0; i--) { let v = rhs[i]; for (let k = i + 1; k < N; k++) v -= A[k * N + i] * rhs[k]; rhs[i] = v / A[i * N + i]; }
-    this.vx += dt * rhs[0]; this.vy += dt * rhs[1]; this.x += dt * this.vx; this.y += dt * this.vy;
-    for (let k = 0; k < NB; k++) { om[k] += dt * rhs[2 + k]; th[k] += dt * om[k]; }
+    solve(A, rhs);
+    this.vx += dt * rhs[0]; this.vy += dt * rhs[1];
+    for (let k = 0; k < NB; k++) om[k] += dt * rhs[2 + k];
+    this.constrain(dt);
+    this.x += dt * this.vx; this.y += dt * this.vy;
+    for (let k = 0; k < NB; k++) th[k] += dt * om[k];
     this.time += dt; this.pose();
   }
 
@@ -276,5 +329,9 @@ export function brain(fish, prey) {
   const bearing = wrap(Math.atan2(dy, dx) - fish.course());
   // 猎物落在转弯圈里面，怎么拐都够不着：先往前游开，再掉头
   const inside = dist < 2 * TURN_RADIUS * Math.abs(Math.sin(bearing)) - 0.4 || (Math.abs(bearing) > 1.6 && dist < 2.2);
-  return { drive: inside ? 1 : clamp(0.45 + dist * 0.25, 0.6, 1), turn: inside ? 0 : clamp(2 * bearing, -1, 1), dist, bearing };
+  // 被推到转弯圈内侧后，等拉开足够的距离再转。否则临界位置会每 50 ms
+  // 在直游和满舵之间切换，绕着猎物打转。更换目标立刻解除旧目标的判断。
+  const clearing = fish.makeRoomFor === prey && dist < 2 * TURN_RADIUS + 0.9 && Math.abs(bearing) > 0.5;
+  fish.makeRoomFor = clearing || (inside && Math.abs(bearing) > 0.85) ? prey : null;
+  return { drive: inside ? 1 : clamp(0.45 + dist * 0.25, 0.6, 1), turn: inside || fish.makeRoomFor ? 0 : clamp(2 * bearing, -1, 1), dist, bearing };
 }

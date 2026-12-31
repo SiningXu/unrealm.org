@@ -17,7 +17,7 @@ export class Puppet {
     this.reset();
   }
   reset(x = 0, y = 0, heading = 0) {
-    Object.assign(this, { x, y, heading, speed: SPEED, turn: 0, side: 0, now: 'CruiseFast', held: 0, manual: '' });
+    Object.assign(this, { x, y, heading, makeRoomFor: null, speed: SPEED, turn: 0, side: 0, now: 'CruiseFast', held: 0, manual: '' });
     for (const n in this.actions) this.actions[n].setEffectiveWeight(n === this.now ? 1 : 0);
   }
   nose() { return [this.x + (1 - PIVOT) * Math.cos(this.heading), this.y + (1 - PIVOT) * Math.sin(this.heading)]; }

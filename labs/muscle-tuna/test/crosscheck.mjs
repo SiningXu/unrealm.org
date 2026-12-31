@@ -3,9 +3,10 @@ import loadMujoco from '@mujoco/mujoco';
 import assert from 'node:assert/strict';
 import { waterForce, MuscleFish, BODY, NB, NJ, NM } from '../creature.js';
 import { FinControl } from '../fins.js';
+import { resistance } from '../joints.js';
 
 const mj = await loadMujoco();
-const f = new MuscleFish({ limit: Infinity });
+const f = new MuscleFish();
 const body = (k) => {
   const L = f.len[k], c = f.com[k], x = k === 0 ? 0 : k === 1 ? 0 : -f.len[k - 1];
   let s = '';
@@ -26,9 +27,10 @@ xml += '</actuator></mujoco>';
 const model = mj.MjModel.from_xml_string(xml), data = new mj.MjData(model);
 mj.mj_forward(model, data);
 
-// creature.js adds a mild stiffening at large bends that MuJoCo's linear spring lacks: switch it off for the comparison
+// MuJoCo handles the linear spring. Apply the extra soft-tissue load at its own state.
+// This protocol stays within the stops. Large impulses are tested in joints.test.mjs.
 const dt = 0.0005;
-const fish = new MuscleFish({ limit: Infinity, finControl: !process.argv.includes('--passive') });
+const fish = new MuscleFish({ finControl: !process.argv.includes('--passive') });
 // Use MuJoCo's own actuators, joint angles and velocity for the second fin controller.
 const mjFins = fish.fins ? new FinControl() : null;
 let worst = 0;
@@ -51,7 +53,12 @@ for (let i = 0; i < T / dt; i++) {
   if (mjFins) {
     const v = data.qvel;
     mjFins.step(dt, Math.hypot(v[0], v[1]), drive, turn, data.act, data.qpos[3 + NJ - 1]);
-    for (let j = NM; j < NJ; j++) data.qfrc_applied[3 + j] = mjFins.torque(j);
+  }
+  for (let j = 0; j < NJ; j++) {
+    const q = data.qpos[3 + j], rate = data.qvel[3 + j];
+    const soft = resistance(fish.joints[j], q, rate, fish.k[j], fish.p.limit);
+    assert.ok(Math.abs(q) < fish.joints[j].max && fish.impulses[j] === 0);
+    data.qfrc_applied[3 + j] = soft.torque + (mjFins?.torque(j) ?? 0);
   }
   const c = data.ctrl; for (let q = 0; q < 2 * NM; q++) c[q] = fish.nerve[q];
   mjWater(); mj.mj_step(model, data);
