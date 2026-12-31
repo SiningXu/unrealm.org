@@ -3,12 +3,12 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BODY, NB } from './creature.js';
+import { buildFinAnatomy } from './fin-anatomy.js';
 
 // 体形：模型坐标 x → 半高、半宽
 const OUT = [[1, .02, .02], [.95, .066, .047], [.85, .111, .112], [.7, .174, .166], [.55, .221, .191], [.42, .249, .194], [.24, .261, .193], [.14, .256, .186], [.05, .244, .176], [-.05, .224, .163], [-.14, .196, .146], [-.24, .163, .123], [-.33, .128, .099], [-.43, .093, .075], [-.53, .055, .05], [-.7, .035, .03], [-1, .03, .01]];
 const shape = (x, c) => { let i = 1; while (i < OUT.length - 1 && OUT[i][0] > x) i++; const [a, b] = [OUT[i - 1], OUT[i]], t = Math.min(1, Math.max(0, (a[0] - x) / (a[0] - b[0]))); return a[c] + (b[c] - a[c]) * t; };
 const H = x => shape(x, 1), W = x => shape(x, 2), UP = new THREE.Vector3(0, 1, 0);
-const bodyAt = x => { for (let k = NB - 1; k > 0; k--) if (x <= BODY[k][1] + 1e-6) return k; return 0; };
 
 function stick(a, b, r0, r1 = r0, n = 6) {
   const A = new THREE.Vector3(...a), d = new THREE.Vector3(...b).sub(A), l = d.length(), g = new THREE.CylinderGeometry(r1, r0, l, n).translate(0, l / 2, 0);
@@ -16,7 +16,7 @@ function stick(a, b, r0, r1 = r0, n = 6) {
 }
 const chain = (pts, r0, r1) => pts.slice(1).map((p, i) => { const n = pts.length - 1, r = u => r0 + (r1 - r0) * u; return stick(pts[i], p, r(i / n), r((i + 1) / n)); });
 
-export function buildSkeleton() {
+export function buildSkeleton(root) {
   const parts = Array.from({ length: NB }, () => []), skull = [];
   const add = (k, ...g) => parts[k].push(...g);
 
@@ -44,30 +44,20 @@ export function buildSkeleton() {
     add(0, ...chain([[.5, .14, s * .05], [.485, .03, s * .165], [.5, -.1, s * .15], [.56, -.2, s * .03]], .011, .008));
   }
 
-  // 鳍条
-  for (let i = 0; i < 12; i++) { const x = .45 - i * .026, h = H(x); add(bodyAt(x), stick([x, h * .62, 0], [x - .02, h * .96, 0], .003), stick([x - .02, h * .96, 0], [x - .07, h * .96 + .15 * (1 - i / 13), 0], .0045, .0015)); }
-  for (let i = 0; i < 7; i++) {
-    const u = i / 6, x = -.025 - u * .08, y = H(x);
-    add(bodyAt(x), stick([x, y * .6, 0], [x, y * .95, 0], .003), ...chain([[x, y * .95, 0], [x - .05 - .02 * u, y + .1 * (1 - .7 * u), 0], [x - .11 - .01 * u, y + .165 * (1 - .8 * u), 0]], .0045, .0015));
-    const x2 = -.085 - u * .08, y2 = -H(x2);
-    add(bodyAt(x2), stick([x2, y2 * .6, 0], [x2, y2 * .95, 0], .003), ...chain([[x2, y2 * .95, 0], [x2 - .05 - .02 * u, y2 - .09 * (1 - .7 * u), 0], [x2 - .11 - .01 * u, y2 - .15 * (1 - .8 * u), 0]], .0045, .0015));
-  }
-  for (const s of [1, -1]) {
-    for (let i = 0; i < 8; i++) { const u = i / 7; add(1, ...chain([[.452, -.018 - .012 * u, s * .17], [.40 - .03 * u, -.01 - .02 * u, s * (.225 - .02 * u)], [.17 + .16 * u, .012 - .045 * u, s * (.345 - .1 * u)]], .0045, .0012)); }
-    for (let i = 0; i < 5; i++) { const u = i / 4; add(1, stick([.405, -.235, s * .022], [.31 + .05 * u, -.33 + .03 * u, s * (.05 + .01 * u)], .004, .0012)); }
-  }
-
-  // 尾：扇形骨板 + 上下两叶的鳍条
+  // 尾柄的骨板跟随第 12 节，鳍条单独跟随 GLB 的鳍骨。
   add(12, new THREE.SphereGeometry(1, 12, 10).scale(.05, .062, .006).translate(-.795, .004, 0));
-  for (const s of [1, -1]) for (let i = 0; i < 11; i++) {
-    const u = i / 10, tip = [-.995 + .1 * u ** .7, .004 + s * (.375 - .34 * u)], mid = [-.862 - .008 * u, .004 + s * (.15 - .11 * u)];
-    add(12, stick([-.8, .004 + s * (.05 - .045 * u), 0], [...mid, 0], .006, .004)); add(13, stick([...mid, 0], [...tip, 0], .004, .0014));
-  }
-
+  const fins = buildFinAnatomy(root);
   const bone = new THREE.MeshStandardMaterial({ color: 0xfffaf0, roughness: .55, emissive: 0x3a372e }), group = new THREE.Group();
-  const meshes = parts.map((g, k) => { const m = new THREE.Mesh(mergeGeometries(g.map(q => q.translate(-BODY[k][1], 0, 0))), bone); m.frustumCulled = false; group.add(m); return m; });
+  const meshes = parts.slice(0, -1).map((g, k) => { const m = new THREE.Mesh(mergeGeometries(g.map(q => q.translate(-BODY[k][1], 0, 0))), bone); m.frustumCulled = false; group.add(m); return m; });
   const cranium = new THREE.Mesh(mergeGeometries(skull.map(q => q.translate(-BODY[0][1], 0, 0))), bone.clone()); meshes[0].add(cranium);
-  return { group, cranium, update(f) { for (let k = 0; k < NB; k++) { meshes[k].position.set(f.px[k], 0, -f.py[k]); meshes[k].rotation.y = f.th[k]; } } };
+  group.add(fins.group);
+  return { group, cranium, update(f, showMuscles) {
+    for (let k = 0; k < meshes.length; k++) {
+      meshes[k].position.set(f.px[k], 0, -f.py[k]);
+      meshes[k].rotation.y = f.th[k];
+    }
+    fins.update(f, showMuscles);
+  } };
 }
 
 // 原来那条：把模型里的控制骨画成小圆点和连线

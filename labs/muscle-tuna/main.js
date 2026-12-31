@@ -197,7 +197,7 @@ async function start() {
   const A = new World(views[0], puppet, modelA, env), B = new World(views[1], fish, modelB, env), worlds = [A, B];
 
   const bind = bindBones(modelB);
-  const insides = new Insides(), skeleton = buildSkeleton(), rig = buildRig(modelA);
+  const insides = new Insides(), skeleton = buildSkeleton(modelB), rig = buildRig(modelA);
   B.scene.add(insides.group, skeleton.group); A.scene.add(rig.group);
   const meshes = m => { const r = []; m.traverse(o => { if (o.isSkinnedMesh) r.push(o); }); return r; };
   const glass = (m, base, rim) => {
@@ -219,11 +219,13 @@ async function start() {
   chips.forEach(c => { c.onclick = () => { puppet.pick(c.dataset.n); if (!running) play(true); dirty = true; }; });
   for (const id of ['left', 'right']) $(id).innerHTML = '<i></i>'.repeat(NM);
   const cells = [$('left'), $('right')].map(e => [...e.children]);
+  const finMeters = ['left', 'right', 'dorsal', 'fan'].map(key => [key, $('fin-' + key)]);
   const tint = a => { const t = clamp(a, 0, 1) ** 0.7; return `rgb(${Math.round(72 + 183 * t)},${Math.round(104 - 14 * t)},${Math.round(112 - 36 * t)})`; };
   function status() {
     chips.forEach(c => { const n = c.dataset.n, a = puppet.actions[n], on = puppet.now === n; c.classList.toggle('on', on); c.setAttribute('aria-pressed', (puppet.manual || '') === n); if (a) c.firstElementChild.style.transform = `scaleX(${on ? (a.time / a.getClip().duration) % 1 : 0})`; });
     $('drive').style.transform = `scaleX(${B.drive})`; const t = B.turn; $('turn').style.transform = `translateX(${t > 0 ? -100 * t : 0}%) scaleX(${Math.abs(t)})`;
     for (let j = 0; j < NM; j++) for (let s = 0; s < 2; s++) cells[s][j].style.background = tint(fish.act[2 * j + s]);
+    for (const [key, meter] of finMeters) meter.style.transform = 'scaleX(' + (fish.fins?.[key] ?? 0) + ')';
   }
 
   /* 操作：两边总是一起 */
@@ -231,19 +233,26 @@ async function start() {
   const press = (id, on) => $(id).setAttribute('aria-pressed', on);
   const poke = (seg, s) => { worlds.forEach(w => w.poke(seg, s)); if (!running) play(true); };
   function play(on) { running = on; $('play').textContent = on ? '暂停' : '播放'; dirty = true; }
-  const SAY = { skin: ['播放存好的动作', '肌肉拉着脊柱动'], muscle: ['播放存好的动作', '肌肉拉着脊柱动'], bone: [`模型里的 ${rig.count} 个控制点`, '39 节椎骨，肌肉带着动'] };
+  const SAY = { skin: ['播放存好的动作', '肌肉驱动游动'], muscle: ['播放存好的动作', '肌群发力，尾腱传力'], bone: [`模型里的 ${rig.count} 个控制点`, '39 节示意椎骨与鳍条'] };
   function look(m) {
     mode = m; dirty = true; worlds.forEach(w => { w.want = { skin: 4.6, muscle: 3.9, bone: 3.2 }[m]; }); // 越往里看，镜头越近
     insides.group.visible = m === 'muscle'; skeleton.group.visible = m !== 'skin'; rig.group.visible = m === 'bone';
     const c = skeleton.cranium.material; c.transparent = m === 'muscle'; c.opacity = m === 'muscle' ? 0.35 : 1; c.depthWrite = m !== 'muscle'; c.needsUpdate = true;
     skins.forEach(s => { s.o.material = s[m]; s.o.visible = !(s.eye && m === 'bone'); });
-    views.forEach((v, i) => { v.querySelector('small').textContent = SAY[m][i]; });
+    views.forEach((v, i) => { v.querySelector('small').textContent = i && !fish.fins ? '躯干发力，尾部随动' : SAY[m][i]; });
     for (const b of $('mode').children) b.setAttribute('aria-pressed', b.dataset.m === m);
   }
   $('push').onclick = () => { poke(3, side); side = -side; };
   $('slow').onclick = () => { rate = rate === 1 ? 0.2 : 1; press('slow', rate !== 1); };
   for (const b of $('mode').children) b.onclick = () => look(b.dataset.m);
   $('play').onclick = () => play(!running);
+  $('fin-toggle').disabled = false;
+  $('fin-toggle').onclick = () => {
+    fish.setFinControl(!fish.fins);
+    press('fin-toggle', !!fish.fins);
+    $('fin-toggle').textContent = fish.fins ? '鳍控 · 开' : '鳍控 · 关';
+    look(mode);
+  };
   look('muscle'); play(running); document.querySelectorAll('.bar button').forEach(b => { b.disabled = false; });
 
   worlds.forEach(w => {
@@ -265,7 +274,7 @@ async function start() {
     if (canvas.width !== Math.round(box.width * dpr) || canvas.height !== Math.round(box.height * dpr)) { renderer.setPixelRatio(dpr); renderer.setSize(box.width, box.height, false); }
     bind(fish);
     if (mode === 'muscle') insides.update(fish);
-    if (mode !== 'skin') skeleton.update(fish);
+    if (mode !== 'skin') skeleton.update(fish, mode === 'muscle');
     for (const w of worlds) {
       const r = w.view.getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight || !r.width) continue;
       w.span += (w.want - w.span) * 0.12; if (Math.abs(w.want - w.span) > 0.01) dirty = true;

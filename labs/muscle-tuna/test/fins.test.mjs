@@ -1,0 +1,75 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { MuscleFish, TUNED, waterForce } from '../creature.js';
+import { bindBones } from '../bind.js';
+import { FinControl } from '../fins.js';
+import { loadRig, requiresModel } from './rig.mjs';
+
+test('paired fins and tendons mirror each other and change the hydrodynamic forces', () => {
+  const [left, right] = [1, -1].map(side => {
+    const s = new FinControl(), act = new Float64Array(22);
+    act[side > 0 ? 20 : 21] = 1;
+    for (let i = 0; i < 100; i++) s.step(0.002, 2, 1, side, act, 0.1 * side);
+    return s;
+  });
+  assert.ok(left.left > left.right);
+  assert.equal(left.left, right.right);
+  assert.equal(left.cup, -right.cup);
+  for (const j of [11, 12]) {
+    assert.ok(left.torque(j) < 0);
+    assert.equal(left.torque(j), -right.torque(j));
+  }
+  const flow = (k, s) => waterForce(TUNED, k, 0.15, 0.08, 0.095, 2.1, 0.25, s);
+  assert.ok(flow(1, left)[3] > 0);
+  assert.equal(flow(1, left)[3], -flow(1, right)[3]);
+  for (const k of [1, 3, 7, 13]) assert.notEqual(flow(k, left)[0], flow(k, null)[0]);
+});
+
+test('fin feedback changes the trajectory, and can be toggled without teleporting', () => {
+  const a = new MuscleFish(), b = new MuscleFish({ finControl: false });
+  for (let i = 0; i < 3000; i++) {
+    for (const f of [a, b]) f.step(0.002, 1, i >= 1500 ? 0.65 : 0);
+  }
+  assert.ok(Math.hypot(a.x - b.x, a.y - b.y) > 0.005);
+  const state = f => [f.time, f.x, f.y, f.vx, f.vy, ...f.th, ...f.om, ...f.act];
+  const before = state(a);
+  a.setFinControl(false);
+  assert.equal(a.fins, null);
+  a.setFinControl(true);
+  assert.equal(a.fins.fan, 0);
+  assert.deepEqual(state(a), before);
+  b.reset();
+  assert.equal(b.fins, null);
+});
+
+test('v3 fin joints respond, return to rest and never accumulate rotations', requiresModel, () => {
+  const root = loadRig(), apply = bindBones(root), fish = new MuscleFish();
+  const fins = [], rest = new Map(), moved = new Set();
+  root.traverse(o => {
+    if (!o.isBone) return;
+    if (/^(pec|pelv|dor|sd|an|f[ud]\d)/.test(o.name)) fins.push(o);
+    rest.set(o, o.quaternion.clone().normalize());
+  });
+  const tail = ['cauU', 'cauM', 'cauD'].map(n => root.getObjectByName(n));
+  const delta = o => rest.get(o).angleTo(o.quaternion.clone().normalize());
+  assert.equal(fins.length, 64);
+  let spread = 0;
+  for (let i = 0; i < 2400; i++) {
+    fish.step(0.002, 1, i < 800 ? 0 : i < 1600 ? 1 : -1);
+    if (i % 20) continue;
+    apply(fish);
+    for (const o of fins) if (delta(o) > 1e-4) moved.add(o.name);
+    const angles = tail.map(delta);
+    spread = Math.max(spread, Math.max(...angles) - Math.min(...angles));
+  }
+  assert.equal(moved.size, fins.length);
+  assert.ok(spread > 0.02);
+  apply(fish);
+  const pose = fins.map(o => o.quaternion.toArray());
+  apply(fish);
+  assert.deepEqual(fins.map(o => o.quaternion.toArray()), pose);
+  fish.setFinControl(false);
+  apply(fish);
+  for (const o of fins) assert.ok(delta(o) < 1e-6, o.name);
+  for (const o of tail) assert.ok(Math.abs(delta(o) - Math.abs(fish.th[13] - fish.th[12])) < 1e-6);
+});

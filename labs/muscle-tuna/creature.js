@@ -1,5 +1,6 @@
 // 一条靠肌肉游动的金枪鱼：骨骼 → 肌肉 → 脊髓 → 大脑，再加上水。这里没有任何存好的动作。
 // 俯视平面内的物理：x 向前，y 向左，角度逆时针为正。单位：米、千克、秒、牛。
+import { FinControl } from './fins.js';
 
 // 每一节的关节位置、长度、半高、半宽，量自 Unrealm 的 bluefin-tuna-v3-lod2.glb（体长 2 米）。
 export const BODY = [
@@ -21,10 +22,11 @@ export const BODY = [
 ];
 export const NB = BODY.length;      // 14 节身体
 export const NJ = NB - 1;           // 13 个关节
-export const NM = 11;               // 前 11 个关节左右各一条肌肉，共 22 条；尾鳍的 2 个关节只有弹性
+export const NM = 11;               // 11 对等效躯干肌，末两关节另受尾腱力矩
 
 // 下面这些不是实测数据，是调出来的：让直游时的摆幅和节奏接近原动画。
 export const TUNED = {
+  finControl: true, // 关闭可复现只有躯干肌、尾部被动随动的对照组
   kBody: 14300, kPow: 1.3, kMin: 200, kHyp: 310, kTail: 43, kFin: 10, limit: 0.45, zeta: 0.008, // 关节的硬度和阻尼
   sigma: 2.8e5, gain0: 0.22, gainPow: 2.5, amp: 0.94, ampLow: 0.3, // 肌肉每平方米的力、从头到尾的用力分布
   fMin: 0.8, fMax: 1.75, wave: 2.0, turnGain: 0.7, turnFlat: 1, // 脊髓的节奏（次/秒）、波长（体长）、转弯时的偏侧用力
@@ -58,15 +60,24 @@ function passive(L) {
   return L <= b ? FPMAX * 0.5 * x * x : FPMAX * (0.5 + (L - b) / (b - 1));
 }
 
-// 水对一节身体的力（法向 fn、它对法向速度的斜率 dn、切向 ft）。vt 是顺着身体的速度，vn 是横着的速度。
-export function waterForce(p, k, h, w, len, vt, vn) {
+// 水对一节身体的力（法向 fn、阻尼 dn、切向 ft、胸鳍差动阻力矩）。vt 是顺着身体的速度，vn 是横着的速度。
+export function waterForce(p, k, h, w, len, vt, vn, fins = null) {
   const q = 0.5 * RHO;
   if (k >= 12) { // 尾柄末端和尾鳍：像机翼一样，斜着切水就有升力，推力从这里来
-    const area = k === 13 ? 0.058 : 0.016, c = q * p.cFin * area * Math.hypot(vt, vn);
-    return [-c * vn, c, -q * 0.016 * area * Math.abs(vt) * vt];
+    const spread = fins ? 0.94 + 0.12 * fins.fan : 1;
+    const area = k === 13 ? 0.058 * spread : 0.016, c = q * p.cFin * area * Math.hypot(vt, vn);
+    return [-c * vn, c, -q * 0.016 * area * Math.abs(vt) * vt, 0];
   }
-  const side = 2 * h * len, c = q * p.cSide * side * Math.abs(vn), l = q * p.cLift * side * Math.abs(vt); // 横着推水的阻力 + 斜着前进时的侧向力
-  return [-(c + l) * vn, 2 * c + l, -q * p.cSkin * Math.PI * (h + w) * len * Math.abs(vt) * vt];
+  const side = 2 * h * len + (fins?.sideArea(k) ?? 0);
+  const c = q * p.cSide * side * Math.abs(vn), l = q * p.cLift * side * Math.abs(vt);
+  const pressure = q * Math.abs(vt) * vt;
+  let drag = pressure * p.cSkin * Math.PI * (h + w) * len, yaw = 0;
+  if (fins && k === 1) {
+    const scale = pressure * 0.0012; // 单侧胸鳍全展的等效阻力面积（m²）
+    drag += scale * (fins.left + fins.right);
+    yaw = 0.25 * scale * (fins.left - fins.right);
+  }
+  return [-(c + l) * vn, 2 * c + l, -drag, yaw];
 }
 
 export class MuscleFish {
@@ -114,11 +125,18 @@ export class MuscleFish {
   }
 
   reset(x = 0, y = 0, heading = 0, speed = 0) {
+    this.fins = this.p.finControl ? new FinControl() : null;
     this.x = x; this.y = y; this.vx = speed * Math.cos(heading); this.vy = speed * Math.sin(heading);
     this.th = new Float64Array(NB).fill(heading); this.om = new Float64Array(NB);
     this.act = new Float64Array(2 * NM); this.nerve = new Float64Array(2 * NM);
     this.phase = new Float64Array(NM); for (let j = 1; j < NM; j++) this.phase[j] = this.phase[j - 1] - this.lag[j];
     this.pushes = []; this.time = 0; this.pose();
+  }
+
+  // 保留游速、姿态和肌节相位，方便在同一段游动中比较主动鳍与随动鳍。
+  setFinControl(enabled) {
+    this.p.finControl = !!enabled;
+    if (this.p.finControl !== !!this.fins) this.fins = enabled ? new FinControl() : null;
   }
 
   pose() {
@@ -165,6 +183,7 @@ export class MuscleFish {
   step(dt, drive, turn, wet = true) {
     const { p, A, rhs, g, th, om, cos, sin, S, T, len, act, nerve } = this;
     this.spine(dt, drive, turn);
+    this.fins?.step(dt, Math.hypot(this.vx, this.vy), drive, turn, act, th[13] - th[12]);
     A.fill(0); rhs.fill(0);
 
     // 骨骼的惯性
@@ -188,6 +207,7 @@ export class MuscleFish {
     for (let j = 0; j < NJ; j++) {
       const q = th[j + 1] - th[j], qd = om[j + 1] - om[j], soft = 1 + (q / p.limit) ** 2; // 弯得越大越硬
       let tq = -this.k[j] * soft * q - p.zeta * this.k[j] * qd, damp = p.zeta * this.k[j];
+      if (j >= NM && this.fins) tq += this.fins.torque(j);
       if (j < NM) {
         const m = this.muscle[j], cq = Math.cos(q), sq = Math.sin(q);
         for (let side = 0; side < 2; side++) {
@@ -214,8 +234,10 @@ export class MuscleFish {
       for (let j = 1; j < k; j++) { vx += len[j] * om[j] * sin[j]; vy -= len[j] * om[j] * cos[j]; }
       vx += s * om[k] * sin[k]; vy -= s * om[k] * cos[k];
       const vt = vx * cos[k] + vy * sin[k], vn = -vx * sin[k] + vy * cos[k];
-      const [fn, dn, ft] = waterForce(p, k, this.h[k], this.w[k], len[k], vt, vn);
+      this.fins?.senseFlow(k, vt, vn, dt);
+      const [fn, dn, ft, yaw] = waterForce(p, k, this.h[k], this.w[k], len[k], vt, vn, this.fins);
       this.addForce(k, s, ft * cos[k] - fn * sin[k], ft * sin[k] + fn * cos[k]);
+      rhs[2 + k] += yaw;
       g.fill(0); g[0] = -sin[k]; g[1] = cos[k];
       for (let j = 1; j < k; j++) g[2 + j] = -len[j] * (sin[j] * sin[k] + cos[j] * cos[k]);
       g[2 + k] -= s;

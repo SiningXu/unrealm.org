@@ -1,6 +1,8 @@
 // Same bones, muscles, water and nerve signals in MuJoCo and in creature.js: do they agree?
 import loadMujoco from '@mujoco/mujoco';
+import assert from 'node:assert/strict';
 import { waterForce, MuscleFish, BODY, NB, NJ, NM } from '../creature.js';
+import { FinControl } from '../fins.js';
 
 const mj = await loadMujoco();
 const f = new MuscleFish({ limit: Infinity });
@@ -25,8 +27,10 @@ const model = mj.MjModel.from_xml_string(xml), data = new mj.MjData(model);
 mj.mj_forward(model, data);
 
 // creature.js adds a mild stiffening at large bends that MuJoCo's linear spring lacks: switch it off for the comparison
-const RHO = 1000, dt = 0.0005;
-const fish = new MuscleFish({ limit: Infinity });
+const dt = 0.0005;
+const fish = new MuscleFish({ limit: Infinity, finControl: !process.argv.includes('--passive') });
+// Use MuJoCo's own actuators, joint angles and velocity for the second fin controller.
+const mjFins = fish.fins ? new FinControl() : null;
 let worst = 0;
 function mjWater() {
   const xp = data.xpos, xm = data.xmat, xi = data.xipos, cv = data.cvel, sc = data.subtree_com, out = data.xfrc_applied;
@@ -35,21 +39,28 @@ function mjWater() {
     const px = xp[3 * b] - s * tx, py = xp[3 * b + 1] - s * ty, w = cv[6 * b + 2];
     const vx = cv[6 * b + 3] - w * (py - sc[4]), vy = cv[6 * b + 4] + w * (px - sc[3]);
     const vt = vx * tx + vy * ty, vn = vx * nx + vy * ny;
-    const [fn, , ft] = waterForce(fish.p, k, fish.h[k], fish.w[k], fish.len[k], vt, vn);
+    const [fn, , ft, yaw] = waterForce(fish.p, k, fish.h[k], fish.w[k], fish.len[k], vt, vn, mjFins);
     const fx = ft * tx + fn * nx, fy = ft * ty + fn * ny;
-    out[6 * b] = fx; out[6 * b + 1] = fy; out[6 * b + 5] = (px - xi[3 * b]) * fy - (py - xi[3 * b + 1]) * fx;
+    out[6 * b] = fx; out[6 * b + 1] = fy; out[6 * b + 5] = (px - xi[3 * b]) * fy - (py - xi[3 * b + 1]) * fx + yaw;
   }
 }
 const T = 6;
 for (let i = 0; i < T / dt; i++) {
   const t = i * dt, drive = 1, turn = t > 3 ? 0.6 : 0;
   fish.step(dt, drive, turn);
+  if (mjFins) {
+    const v = data.qvel;
+    mjFins.step(dt, Math.hypot(v[0], v[1]), drive, turn, data.act, data.qpos[3 + NJ - 1]);
+    for (let j = NM; j < NJ; j++) data.qfrc_applied[3 + j] = mjFins.torque(j);
+  }
   const c = data.ctrl; for (let q = 0; q < 2 * NM; q++) c[q] = fish.nerve[q];
   mjWater(); mj.mj_step(model, data);
   if ((i + 1) % (1 / dt) === 0) {
     const q = data.qpos, e = Math.hypot(q[0] - fish.x, q[1] - fish.y);
     worst = Math.max(worst, e);
     let dj = 0; for (let j = 0; j < NJ; j++) dj = Math.max(dj, Math.abs(q[3 + j] - (fish.th[j + 1] - fish.th[j])));
+    assert.ok(dj < Math.PI / 180, 'joint divergence over one degree');
     console.log(`t=${(t + dt).toFixed(0)}s  MuJoCo (${q[0].toFixed(3)}, ${q[1].toFixed(3)}, ${(q[2] * 57.3).toFixed(1)}deg)  creature.js (${fish.x.toFixed(3)}, ${fish.y.toFixed(3)}, ${(fish.th[0] * 57.3).toFixed(1)}deg)  gap ${(e * 1000).toFixed(1)} mm  worst joint gap ${(dj * 57.3).toFixed(2)} deg`);
   }
 }
+assert.ok(worst < 0.02, 'position divergence over 20 mm at a one-second sample');
