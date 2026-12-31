@@ -1,13 +1,14 @@
 // 画面和操作。物理、肌肉、脊髓、大脑在 creature.js；原来那条鱼的播放程序在 puppet.js。
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { MuscleFish, brain, BODY, NB, NM } from './creature.js';
+import { BODY, NB, NM } from './creature.js';
+import { createSwimmer, Pursuit, STEP } from './pursuit.js';
 import { Puppet, CLIPS, PIVOT } from './puppet.js';
 import { buildSkeleton, buildRig } from './skeleton.js';
 import { bindBones } from './bind.js';
 
 const $ = id => document.getElementById(id);
-const STEP = 0.002, JOINT0 = BODY[0][1], MODEL_BYTES = 3533424;
+const JOINT0 = BODY[0][1], MODEL_BYTES = 3533424;
 const at = (x, y, up = 0) => new THREE.Vector3(x, up, -y);        // 物理平面 (x 前, y 左) → 三维 (y 朝上)
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
@@ -101,10 +102,10 @@ class Insides {
 }
 
 /* ---------- 一片海 + 一条鱼 ---------- */
-const seeds = [0.9, -0.7, 1.15, -1.2, 0.5, -0.95, 1.3, -0.45]; // 猎物依次出现的方位，两边一样
-class World {
+class World extends Pursuit {
   constructor(view, fish, model, env) {
-    Object.assign(this, { view, fish, model, count: 0, cx: 0, cy: 0, cvx: 2.2, cvy: 0, lx: 0, ly: 0, trail: [], arrowT: 9, drive: 1, turn: 0, span: 3.9, want: 3.9 });
+    super(fish);
+    Object.assign(this, { view, model, trail: [], arrowT: 9, span: 3.9, want: 3.9 });
     const s = this.scene = new THREE.Scene(); s.environment = env; s.environmentIntensity = 0.75; s.background = new THREE.Color(0x3aaab0);
     this.camera = new THREE.PerspectiveCamera(28, 1, 1, 60);
     s.add(this.floor = makeFloor(), new THREE.HemisphereLight(0xe8fdff, 0xbfae7c, 1.3));
@@ -112,7 +113,6 @@ class World {
     Object.assign(sun.shadow.camera, { left: -2.6, right: 2.6, top: 2.6, bottom: -2.6, near: 1, far: 14 }); s.add(sun, sun.target, model);
     model.traverse(o => { if (o.isSkinnedMesh) { o.frustumCulled = false; o.castShadow = true; } });
 
-    this.prey = { x: 5, y: 2 };
     const p = this.preyMesh = new THREE.Group(), gold = new THREE.MeshStandardMaterial({ color: 0xffa51f, roughness: 0.35, emissive: 0x6b3200 });
     const pb = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 12), gold), pt = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.1, 4).rotateZ(-Math.PI / 2).scale(1, 1, 0.3), gold);
     pb.scale.set(0.15, 0.055, 0.04); pt.position.x = -0.17; pb.castShadow = true;
@@ -128,27 +128,17 @@ class World {
     for (let i = 0; i < this.TN - 1; i++) ix.push(2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2);
     g.setIndex(ix); this.wake = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide })); this.wake.frustumCulled = false; s.add(this.wake);
 
-    this.tag = view.querySelector('.tag'); this.placePrey(...this.nextPrey());
+    this.tag = view.querySelector('.tag');
   }
-  centre() { const f = this.fish; return f.px ? [f.px[4], f.py[4]] : [f.x, f.y]; }
-  nextPrey() { const i = this.count++; return [seeds[i % seeds.length], 4.2 + (i * 0.37 % 1) * 1.6]; }
-  placePrey(bearing, dist) { const a = this.fish.course() + bearing, [x, y] = this.centre(); this.prey = { x: x + dist * Math.cos(a), y: y + dist * Math.sin(a), a: a + 2 }; }
   poke(seg, side) {
     this.fish.poke(seg, side); this.arrowT = 0;
     const f = this.fish, dx = JOINT0 - BODY[seg][1] + (seg ? BODY[seg][2] / 2 : -0.25), hd = f.px ? f.th[seg] : f.heading;
     const [bx, by] = f.px ? [f.px[seg] - f.press[seg] * f.cos[seg], f.py[seg] - f.press[seg] * f.sin[seg]] : [f.x + (JOINT0 - PIVOT - dx) * Math.cos(hd), f.y + (JOINT0 - PIVOT - dx) * Math.sin(hd)];
     const gap = BODY[seg][4] + 0.05; this.arrow.position.copy(at(bx + side * gap * Math.sin(hd), by - side * gap * Math.cos(hd), 0.12)); this.arrow.rotation.y = hd + side * Math.PI / 2;
   }
-  step(dt) { // 大脑每 0.05 秒看一眼
-    this.think = (this.think ?? 0) - dt;
-    if (this.think <= 0) { this.think = 0.05; const b = brain(this.fish, this.prey); this.drive = b.drive; this.turn = b.turn; if (b.dist < 0.42) this.placePrey(...this.nextPrey()); }
-    this.fish.step(dt, this.drive, this.turn);
-  }
   follow(dt) {
-    const [x, y] = this.centre(), dx = this.prey.x - x, dy = this.prey.y - y, d = Math.hypot(dx, dy) || 1, k = Math.min(1, dt * 1.2), L = Math.min(0.9, d * 0.25);
-    this.lx += (dx / d * L - this.lx) * k; this.ly += (dy / d * L - this.ly) * k;
-    const ex = x + this.lx - this.cx, ey = y + this.ly - this.cy;
-    this.cx += (this.cvx + 2.4 * ex) * dt; this.cy += (this.cvy + 2.4 * ey) * dt; this.cvx += 1.5 * ex * dt; this.cvy += 1.5 * ey * dt;
+    super.follow(dt);
+    const [x, y] = this.centre();
     const t = this.trail, last = t[t.length - 1]; if (!last || Math.hypot(last[0] - x, last[1] - y) > 0.07) { t.push([x, y]); if (t.length > this.TN) t.shift(); }
     this.arrowT += dt;
   }
@@ -168,9 +158,7 @@ class World {
     pos.needsUpdate = col.needsUpdate = true;
   }
   aim(w, h, az) {
-    const cam = this.camera, el = 0.94, half = Math.tan(cam.fov * Math.PI / 360), d = Math.max(this.span / (2 * half * w / h), this.span * 0.56 / (2 * half));
-    const c = at(this.cx, this.cy); cam.aspect = w / h; cam.updateProjectionMatrix();
-    cam.position.set(c.x + d * Math.cos(el) * Math.sin(az), d * Math.sin(el), c.z + d * Math.cos(el) * Math.cos(az)); cam.lookAt(c); cam.updateMatrixWorld();
+    this.frame(this.camera, w, h, az, this.span);
   }
   label(w, h) { // “猎物”两个字跟着猎物走；出了画面就停在边上指方向
     const v = at(this.prey.x, this.prey.y).project(this.camera); let x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h;
@@ -205,9 +193,7 @@ async function start() {
   try { gltf = await loadModel(b => say(`正在载入模型 ${(b / 1e6).toFixed(1)} / ${(MODEL_BYTES / 1e6).toFixed(1)} MB`)); } catch (e) { console.error(e); say('没找到模型：先运行 node labs/muscle-tuna/fetch-model.mjs'); return; }
   const env = makeEnvironment(renderer), modelA = gltf.scene, modelB = cloneModel(gltf.scene);
 
-  const puppet = new Puppet(modelA, gltf.animations), fish = new MuscleFish(); fish.reset(0, 0, 0, 2.2);
-  for (let i = 0; i < 1500; i++) fish.step(STEP, 1, 0); // 先游 3 秒，进入稳定的节奏
-  fish.x = JOINT0; fish.y = 0; fish.pose();
+  const puppet = new Puppet(modelA, gltf.animations), fish = createSwimmer();
   const A = new World(views[0], puppet, modelA, env), B = new World(views[1], fish, modelB, env), worlds = [A, B];
 
   const bind = bindBones(modelB);

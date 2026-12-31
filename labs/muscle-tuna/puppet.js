@@ -2,7 +2,9 @@
 import { AnimationMixer } from 'three';
 
 export const CLIPS = [['Cruise', '巡游'], ['CruiseFast', '快游'], ['Glide', '滑行'], ['TurnLeft', '左转'], ['TurnRight', '右转'], ['Rush', '冲刺']];
-const SPEED = 2.28, TURN = 0.62; // 和肌肉鱼差不多的速度（米/秒）和转弯快慢（弧度/秒）
+const SPEED = 2.28;
+// 自动追猎的最小转弯半径要小于大脑预留的 2 米，给转向响应留一点余量。
+const AUTO_TURN = 1.4, MANUAL_TURN = 0.62;
 export const PIVOT = 0.15;       // 绕模型的这个位置转身
 // 手动点了某一段时，程序让整条鱼怎么走：[快慢, 转向]
 const MANUAL = { Cruise: [0.5, 0], CruiseFast: [1, 0], Glide: [0, 0], TurnLeft: [0.8, 1], TurnRight: [0.8, -1], Rush: [1.7, 0] };
@@ -29,9 +31,9 @@ export class Puppet {
 
   step(dt, drive, turn) {
     if (this.manual) [drive, turn] = MANUAL[this.manual];
-    this.turn += (turn - this.turn) * Math.min(1, dt * 3);
+    this.turn += (turn - this.turn) * Math.min(1, dt * (this.manual ? 3 : 8));
     this.speed += (SPEED * (0.55 + 0.45 * drive) - this.speed) * Math.min(1, dt * 2);
-    this.heading += this.turn * TURN * dt;
+    this.heading += this.turn * (this.manual ? MANUAL_TURN : AUTO_TURN) * dt;
     this.side *= Math.exp(-dt / 0.3);
     const c = Math.cos(this.heading), s = Math.sin(this.heading);
     this.x += (this.speed * c - this.side * s) * dt; this.y += (this.speed * s + this.side * c) * dt;
